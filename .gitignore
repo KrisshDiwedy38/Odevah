@@ -33,3 +33,5 @@ logo.png
 # Local-only docs
 CLAUDE.md
 CONTRIBUTING.md
+docs/
+.claude/
