@@ -1,14 +1,18 @@
+import { fetchWithRetry } from "./retry";
+
 export interface Track {
   id: string;
   name: string;
   artists: string;
   durationMs: number;
+  isrc: string | null; // identifies a recording, even across different Spotify IDs
 }
 
 export interface Playlist {
   id: string;
   name: string;
-  trackCount: number;
+  trackCount: number | null;
+  canRead: boolean;
 }
 
 export class SpotifyApiError extends Error {
@@ -20,9 +24,10 @@ export class SpotifyApiError extends Error {
   }
 }
 
-async function spotifyGet(path: string, accessToken: string) {
-  const res = await fetch(`https://api.spotify.com/v1${path}`, {
+async function spotifyGet(path: string, accessToken: string, signal: AbortSignal) {
+  const res = await fetchWithRetry(`https://api.spotify.com/v1${path}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal,
   });
   if (!res.ok) throw new SpotifyApiError(`Spotify API error on ${path}: ${res.status}`, res.status);
   return res.json();
@@ -37,51 +42,93 @@ async function spotifyWrite(method: "PUT" | "POST", path: string, accessToken: s
   if (!res.ok && res.status !== 204) throw new SpotifyApiError(`Spotify API error on ${path}: ${res.status}`, res.status);
 }
 
-interface SavedTrackItem {
-  track: { id: string; name: string; artists: { name: string }[]; duration_ms: number } | null;
+interface RawTrack {
+  id: string | null;
+  name: string;
+  artists: { name: string }[];
+  duration_ms: number;
+  type?: string;
+  is_local?: boolean;
+  external_ids?: { isrc?: string };
 }
 
-const PAGE_SIZE = 50; // Spotify's max page size for /me/tracks.
-// ponytail: caps the library at 10 pages (500 tracks) rather than paginating
-// to the end of arbitrarily large libraries - plenty for a work-session pool,
-// and keeps the one-time ReccoBeats lookup that follows from ballooning.
-// Raise MAX_PAGES (or paginate to `total`) if that ceiling turns out to matter.
-const MAX_PAGES = 10;
+// Spotify renamed `track` to `item` in February 2026. The old name can still show up, so read both.
+interface RawEntry {
+  is_local?: boolean;
+  item?: RawTrack | null;
+  track?: RawTrack | null;
+}
 
-// Saved-track items can have a null `track` (e.g. local files, or tracks no
-// longer available), and playlist items can be missing entirely or lack a
-// `tracks` field (e.g. playlists that became unavailable) - both are known
-// Spotify API quirks, so malformed entries are dropped rather than crashing
-// the whole library load.
-export async function fetchSavedTracks(accessToken: string): Promise<Track[]> {
-  const tracks: Track[] = [];
+// Returns null for anything that isn't a playable song: local files, podcast
+// episodes, and entries Spotify has emptied because the song is unavailable.
+function toTrack(entry: RawEntry | null): Track | null {
+  const raw = entry?.item ?? entry?.track;
+  if (!raw?.id || entry?.is_local || raw.is_local) return null;
+  if (raw.type && raw.type !== "track") return null;
+  return {
+    id: raw.id,
+    name: raw.name,
+    artists: raw.artists.map((a) => a.name).join(", "),
+    durationMs: raw.duration_ms,
+    isrc: raw.external_ids?.isrc ?? null,
+  };
+}
 
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const data = await spotifyGet(`/me/tracks?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, accessToken);
-    const items = (data.items as SavedTrackItem[])
-      .filter((item): item is SavedTrackItem & { track: NonNullable<SavedTrackItem["track"]> } => !!item?.track)
-      .map((item) => ({
-        id: item.track.id,
-        name: item.track.name,
-        artists: item.track.artists.map((a) => a.name).join(", "),
-        durationMs: item.track.duration_ms,
-      }));
-    tracks.push(...items);
-    if (data.items.length < PAGE_SIZE) break;
+// Yields one page of results at a time, so a caller can stop early once it has enough.
+async function* fetchPages(path: string, pageSize: number, accessToken: string, signal: AbortSignal) {
+  for (let offset = 0; ; offset += pageSize) {
+    const data = await spotifyGet(`${path}?limit=${pageSize}&offset=${offset}`, accessToken, signal);
+    yield data.items as unknown[];
+    if (!data.next) return;
+  }
+}
+
+async function* toTrackPages(pages: AsyncGenerator<unknown[]>): AsyncGenerator<Track[]> {
+  for await (const entries of pages) {
+    yield (entries as (RawEntry | null)[]).map(toTrack).filter((track) => track !== null);
+  }
+}
+
+// 50 and 100 are Spotify's largest page sizes for these two endpoints.
+export function fetchSavedTracks(accessToken: string, signal: AbortSignal): AsyncGenerator<Track[]> {
+  return toTrackPages(fetchPages("/me/tracks", 50, accessToken, signal));
+}
+
+export function fetchPlaylistTracks(
+  playlistId: string,
+  accessToken: string,
+  signal: AbortSignal,
+): AsyncGenerator<Track[]> {
+  return toTrackPages(fetchPages(`/playlists/${playlistId}/items`, 100, accessToken, signal));
+}
+
+interface RawPlaylist {
+  id: string;
+  name: string;
+  owner?: { id: string };
+  items?: { total: number };
+  tracks?: { total: number }; // older name for `items`
+}
+
+export async function fetchPlaylists(accessToken: string, signal: AbortSignal): Promise<Playlist[]> {
+  const me = await spotifyGet("/me", accessToken, signal);
+  const playlists: Playlist[] = [];
+
+  for await (const page of fetchPages("/me/playlists", 50, accessToken, signal)) {
+    // Spotify leaves null gaps where a playlist has become unavailable.
+    for (const raw of page as (RawPlaylist | null)[]) {
+      if (!raw) continue;
+      playlists.push({
+        id: raw.id,
+        name: raw.name,
+        trackCount: raw.items?.total ?? raw.tracks?.total ?? null,
+        // Spotify only shares the songs of playlists the user owns.
+        canRead: raw.owner?.id === me.id,
+      });
+    }
   }
 
-  return tracks;
-}
-
-export async function fetchPlaylists(accessToken: string, limit = 50): Promise<Playlist[]> {
-  const data = await spotifyGet(`/me/playlists?limit=${limit}`, accessToken);
-  return (data.items as ({ id: string; name: string; tracks?: { total: number } } | null)[])
-    .filter((item): item is { id: string; name: string; tracks?: { total: number } } => !!item)
-    .map((item) => ({
-      id: item.id,
-      name: item.name,
-      trackCount: item.tracks?.total ?? 0,
-    }));
+  return playlists;
 }
 
 // The device_id here comes from the Web Playback SDK player created in this
