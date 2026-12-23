@@ -1,41 +1,83 @@
 # Odevah
 
-Odevah turns a user's existing Spotify library into time-boxed, task-specific audio streams for focused work sessions. Rather than algorithmically guessing new music like Spotify's own recommender, it builds on the user's existing taste and Spotify Premium subscription, aiming to remove the decision fatigue of picking music before a work session and help the listener settle into a flow state.
+Music that fits your work. Odevah turns your own Spotify songs into a playlist for each work session, so you don't have to pick music before you start.
 
-## Core Concept
+It doesn't recommend new music. It uses your Liked Songs and the playlists you own, and gets better at picking from them as you use it.
 
-- **Required inputs:** session duration and type of work. Everything else (genre, lyrics on/off, etc.) is optional.
-- **Playlist arc:** steady-but-high BPM at the start, rising BPM as the session moves into flow state, then BPM/intensity taper toward the end to signal winding down.
-- **Session extension:** partway through the wind-down phase, the app prompts the user to add 30 more minutes before the session fully tapers off.
-- **Review flow:** the app generates a playlist/summary, the user can skip/regenerate the whole playlist (not edit individual tracks), then starts working.
-- **Audience:** framed generically around "deep work" rather than any specific clinical condition.
-- **North star:** success means the user makes zero changes to the generated playlist.
-- **Long-term vision:** evolve from a playlist generator into a system that learns the user's work patterns over time.
+![Setting up a session](.github/images/new-session.png)
+
+## How it works
+
+1. **Pick your work and length.** Coding, Study, Creative or Background, from 5 minutes to 4 hours.
+2. **Pick a focus.** Deep is calmer with fewer vocals. Light is livelier.
+3. **Check the playlist.** Every song says why it was picked. Don't like it? Regenerate the whole thing.
+4. **Work.** The music follows an energy curve made for that kind of work. Near the end you can add 30 more minutes.
+
+![A finished playlist](.github/images/review.png)
+
+![A running session](.github/images/active-session.png)
+
+*The songs in these pictures are made up.*
+
+### What it learns
+
+Skips, finished songs and replays all change what gets picked next. After a skip you can say why: too loud, lyrics, bored of it, or not now. Skip three in a row and it offers to switch to something livelier or calmer.
+
+It's all plain rules, with no machine learning. The **What it learned** page lists everything it has picked up in plain words, and you can undo any of it or reset it all.
+
+### Your data
+
+There's no server. Your login, songs and history stay in your browser. The only things it talks to are Spotify, [ReccoBeats](https://reccobeats.com) (which gets song IDs and returns values like tempo and energy) and Google Fonts. **Settings > Disconnect** deletes your login, saved songs and everything it learned.
 
 ## Setup
 
-Odevah is self-hosted: it talks to Spotify through an app you register yourself, since Spotify caps a shared developer app's Development Mode at 5 authorized users. This is a five-minute one-time step per install.
+You need **Spotify Premium**, a desktop browser and [Node.js](https://nodejs.org) 22.12 or newer.
 
-1. Create a free app at the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (requires a Spotify Premium account, since playback control needs it).
-2. In the app's settings, add a **Redirect URI** of `http://127.0.0.1:5173/callback` (use `127.0.0.1`, not `localhost` — Spotify no longer accepts `localhost` in redirect URIs).
-3. Copy the app's **Client ID** — you'll paste it into Odevah's onboarding screen on first run. No client secret is needed; Odevah authenticates with PKCE.
-4. Run the app locally:
+Spotify limits shared apps to five people, so you make your own. It takes about five minutes, and you only do it once.
+
+1. Start Odevah:
 
    ```bash
    npm install
    npm run dev
    ```
 
-   Open `http://127.0.0.1:5173`, paste in your Client ID, and connect your Spotify account.
+2. Open `http://127.0.0.1:5173`. Use that address and not `localhost`, because Spotify doesn't accept `localhost`.
+3. Follow the steps on screen. They ask you to create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) with:
+   - **Redirect URI:** `http://127.0.0.1:5173/callback`
+   - **APIs:** Web API and Web Playback SDK
+4. Paste in your app's **Client ID** and connect. No client secret is needed.
 
-Tracks need tempo data from [ReccoBeats](https://reccobeats.com) (a free replacement for Spotify's own deprecated Audio Features endpoint) to be eligible for a session's playlist arc; not every saved track will have a match.
+## Good to know
+
+- Music plays in the Odevah tab, so closing the tab stops it. Open it again within 12 hours and the session carries on where it was.
+- Spotify only shares the songs of playlists you own, so playlists you follow can't be used.
+- Songs without data in ReccoBeats are left out. The Songs page shows how many.
+- You log in to Spotify again after closing the browser tab.
 
 ## Development
 
-- `npm run dev` — start the dev server
-- `npm run build` — typecheck and build
-- `npm test` — run the test suite
-- `npm run lint` — lint with oxlint
+React, TypeScript and Vite, with no backend.
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start the dev server |
+| `npm run build` | Check types and build |
+| `npm test` | Run the tests |
+| `npm run lint` | Lint with oxlint |
+
+| Folder | What's in it |
+|---|---|
+| `src/auth/` | Spotify login |
+| `src/api/` | Requests to Spotify and ReccoBeats |
+| `src/library/` | Builds the song pool from your library |
+| `src/scoring/` | Scores songs and builds playlists |
+| `src/learning/` | Learns from skips, finishes and replays |
+| `src/session/` | Runs a session: player, clock, prompts |
+| `src/storage/` | Saves settings and history in the browser |
+| `src/app/`, `src/ui/` | Screens and what connects them |
+
+Every number you might want to tune, like the energy curves and how fast it learns, is in `src/config.ts`.
 
 ## License
 
