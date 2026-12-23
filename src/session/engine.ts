@@ -1,4 +1,5 @@
 import {
+  COUNTS_AS_SESSION,
   EARLY_SKIP_MS,
   FINISHED_AT,
   PROMPT_SECONDS,
@@ -68,6 +69,7 @@ export function newSession(plan: SessionPlan, minutes: number, songs: PlannedSon
   return {
     id: crypto.randomUUID(),
     plan,
+    plannedMs: minutes * 60_000,
     totalMs: minutes * 60_000,
     elapsedMs: 0,
     songs,
@@ -534,6 +536,12 @@ export class SessionEngine {
       note: prompt === null ? (this.note?.text ?? null) : null,
     });
   }
+}
+
+// Whether enough was played for the skips to mean something. Goes by the length
+// picked at the start, so adding time can't stop a session from counting.
+export function countsAsSession(session: SavedSession): boolean {
+  return session.elapsedMs >= session.plannedMs * COUNTS_AS_SESSION;
 }
 
 export function summarize(session: SavedSession): SessionSummary {

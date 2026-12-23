@@ -6,7 +6,8 @@ import type { PlannedSong } from "../scoring/types";
 export interface SavedSession {
   id: string;
   plan: SessionPlan;
-  totalMs: number;
+  plannedMs: number; // the length picked at the start
+  totalMs: number; // plannedMs plus any time added later
   elapsedMs: number; // time spent playing, so pausing stops the clock
   songs: PlannedSong[]; // the whole list, including songs already played
   index: number;
@@ -32,7 +33,8 @@ export function loadSession(now = Date.now()): SavedSession | null {
   const session = JSON.parse(raw) as Partial<SavedSession>;
   // Sessions saved by the first version of the app look different and can't be resumed.
   const canResume = session.songs && session.savedAt && now - session.savedAt < RESUME_WITHIN_MS;
-  if (canResume) return session as SavedSession;
+  // Sessions saved before plannedMs existed fall back to their full length.
+  if (canResume) return { ...session, plannedMs: session.plannedMs ?? session.totalMs } as SavedSession;
   clearSession();
   return null;
 }

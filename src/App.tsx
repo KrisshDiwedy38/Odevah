@@ -15,7 +15,7 @@ import {
   logout,
   setClientId,
 } from "./auth/spotifyAuth";
-import { BORED_REST_MS, COUNTS_AS_SESSION, HEAD_START_SONGS, LOADING, SESSION_MINUTES } from "./config";
+import { BORED_REST_MS, HEAD_START_SONGS, LOADING, SESSION_MINUTES } from "./config";
 import { headStartPlay, pickVariedSongs } from "./learning/headStart";
 import { findInsights } from "./learning/insights";
 import { traitKey } from "./learning/learn";
@@ -23,7 +23,7 @@ import { useLibrary } from "./library/useLibrary";
 import { NO_TWEAK, type SessionPlan } from "./scoring/targets";
 import { TRAITS, WORK_TYPES, type PerTrait, type PlannedSong, type ScorableSong, type WorkType } from "./scoring/types";
 import { toScorableSongs } from "./scoring/values";
-import { newSession, SessionEngine, type SessionSummary, type SessionView } from "./session/engine";
+import { countsAsSession, newSession, SessionEngine, type SessionSummary, type SessionView } from "./session/engine";
 import type { PlayerProblem } from "./session/player";
 import { clearSession, loadSession, saveSession, type SavedSession } from "./session/sessionStore";
 import { clearStore } from "./storage/db";
@@ -293,7 +293,7 @@ export default function App() {
             playedMs: ended.elapsedMs,
             songs: summary.songsPlayed,
             skips: summary.skips,
-            counts: ended.elapsedMs >= ended.totalMs * COUNTS_AS_SESSION,
+            counts: countsAsSession(ended),
           });
           setEnding({ summary, newInsight: currentInsights().find((insight) => !known.has(insight.key))?.text ?? null });
           setScreen("done");

@@ -19,6 +19,12 @@ const PIXELS_PER_SKIP = 24;
 const SHORTEST = 4;
 
 function SkipChart({ skips }: { skips: number[] }) {
+  if (skips.length === 0) {
+    return (
+      <p className="text text--16">Nothing yet. A session shows up here once you play at least half of it.</p>
+    );
+  }
+
   const shown = skips.slice(-SESSIONS_SHOWN);
   const firstNumber = skips.length - shown.length + 1;
   const pixelsPerSkip = Math.min(PIXELS_PER_SKIP, TALLEST / Math.max(1, ...shown));
