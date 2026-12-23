@@ -10,6 +10,7 @@ function normalize(text: string): string {
 // they have their own ISRC and a different title.
 export class UniqueSongs {
   readonly songs: Track[] = [];
+  duplicates = 0;
   private ids = new Set<string>();
   private isrcs = new Set<string>();
   private lengthsByTitle = new Map<string, number[]>();
@@ -23,7 +24,10 @@ export class UniqueSongs {
       this.ids.has(track.id) ||
       (isrc !== undefined && this.isrcs.has(isrc)) ||
       lengths.some((ms) => Math.abs(ms - track.durationMs) <= DUPLICATE_LENGTH_TOLERANCE_MS);
-    if (isDuplicate) return;
+    if (isDuplicate) {
+      this.duplicates++;
+      return;
+    }
 
     this.songs.push(track);
     this.ids.add(track.id);
