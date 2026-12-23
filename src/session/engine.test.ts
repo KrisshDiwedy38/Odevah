@@ -4,7 +4,7 @@ import type { Play } from "../learning/types";
 import { NO_TWEAK, type SessionPlan } from "../scoring/targets";
 import { makeSong } from "../scoring/testSongs";
 import type { PlannedSong } from "../scoring/types";
-import { newSession, SessionEngine, type RestRequest, type SessionSummary, type SessionView } from "./engine";
+import { countsAsSession, newSession, SessionEngine, type RestRequest, type SessionSummary, type SessionView } from "./engine";
 import type { PlayerControls } from "./player";
 import type { SavedSession } from "./sessionStore";
 
@@ -29,6 +29,7 @@ let requests: RestRequest[];
 let rested: string[];
 let saved: SavedSession;
 let summary: SessionSummary | null;
+let ended: SavedSession;
 
 // Behaves like Spotify's player: plays, queues, moves on by itself, and stops when nothing is queued.
 class FakeSpotify implements PlayerControls {
@@ -108,7 +109,10 @@ function createEngine(session: SavedSession): SessionEngine {
       restSong: (id) => rested.push(id),
       save: (session) => (saved = structuredClone(session)),
       onView: (next) => (view = next),
-      onEnd: (_, result) => (summary = result),
+      onEnd: (session, result) => {
+        ended = session;
+        summary = result;
+      },
       onPlaybackError: (err) => {
         throw err;
       },
@@ -275,5 +279,28 @@ describe("SessionEngine", () => {
     engine.end(false);
     expect(plays.map((play) => play.result)).toEqual(["cancelled"]);
     expect(summary).toMatchObject({ minutes: 1, songsPlayed: 1, skips: 0 });
+  });
+});
+
+describe("countsAsSession", () => {
+  // Every session in these tests is 20 minutes long.
+  it("doesn't count one that ended before half", async () => {
+    await wait(9 * 60);
+    engine.end(false);
+    expect(countsAsSession(ended)).toBe(false);
+  });
+
+  it("counts one that ended after half", async () => {
+    await wait(11 * 60);
+    engine.end(false);
+    expect(countsAsSession(ended)).toBe(true);
+  });
+
+  it("still counts after adding 30 minutes and ending soon after", async () => {
+    await wait(18.5 * 60);
+    engine.extend();
+    await wait(60);
+    engine.end(false);
+    expect(countsAsSession(ended)).toBe(true);
   });
 });
