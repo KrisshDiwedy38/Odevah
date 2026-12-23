@@ -2,9 +2,11 @@ import { lookUpFeatures, type AudioFeatures } from "../api/reccobeats";
 import {
   fetchPlaylists,
   fetchPlaylistTracks,
+  fetchSavedTrackCount,
   fetchSavedTracks,
   SpotifyApiError,
   type Playlist,
+  type TokenSource,
   type Track,
 } from "../api/spotify";
 import { MAX_SONGS } from "../config";
@@ -27,19 +29,23 @@ export interface Library {
   playlists: Playlist[];
   songs: LibrarySong[];
   counts: LibraryCounts;
+  duplicates: number;
+  likedCount: number | null; // everything in Liked Songs, even when it's unticked
 }
 
 // What Spotify already sent us, kept in memory so ticking a playlist on or off
 // doesn't download everything again.
 export interface SpotifyCopy {
   playlists: Playlist[] | null;
+  likedCount: number | null;
   tracks: Map<string, Track[]>; // keyed by playlist ID, or LIKED_SONGS
 }
 
-const LIKED_SONGS = "liked";
+// Stands in for a playlist ID, so Liked Songs can be ticked like any other source.
+export const LIKED_SONGS = "liked";
 
 export function emptySpotifyCopy(): SpotifyCopy {
-  return { playlists: null, tracks: new Map() };
+  return { playlists: null, likedCount: null, tracks: new Map() };
 }
 
 // Adds one source's songs to the pool, stopping early once the pool is full.
@@ -87,7 +93,7 @@ async function writeCacheSafely(rows: CachedLookup[]): Promise<void> {
 // Loads the song pool in order: playlists, songs, saved data, then ReccoBeats
 // for whatever is left. Calls `onUpdate` with the latest state as it goes.
 export async function loadLibrary(
-  accessToken: string,
+  token: TokenSource,
   untickedIds: Set<string>,
   copy: SpotifyCopy,
   onUpdate: (library: Library) => void,
@@ -105,22 +111,27 @@ export async function loadLibrary(
       stage,
       playlists: copy.playlists ?? [],
       songs,
+      duplicates: pool.duplicates,
+      likedCount: copy.likedCount,
       counts: { total: songs.length, withData: features.size, notFound: notFound.size, failed: failed.size },
     });
   };
 
-  copy.playlists ??= await fetchPlaylists(accessToken, signal);
+  copy.playlists ??= await fetchPlaylists(token, signal);
+  copy.likedCount ??= await fetchSavedTrackCount(token, signal);
   report("loading songs");
 
   // Liked Songs go first so their copy wins when a playlist has the same song.
-  await addSource(LIKED_SONGS, () => fetchSavedTracks(accessToken, signal), pool, copy);
+  if (!untickedIds.has(LIKED_SONGS)) {
+    await addSource(LIKED_SONGS, () => fetchSavedTracks(token, signal), pool, copy);
+  }
   report("loading songs");
 
   for (const playlist of copy.playlists) {
     if (pool.songs.length >= MAX_SONGS) break;
     if (!playlist.canRead || untickedIds.has(playlist.id)) continue;
     try {
-      await addSource(playlist.id, () => fetchPlaylistTracks(playlist.id, accessToken, signal), pool, copy);
+      await addSource(playlist.id, () => fetchPlaylistTracks(playlist.id, token, signal), pool, copy);
     } catch (err) {
       // One playlist Spotify won't share shouldn't stop the rest from loading.
       const isBlocked = err instanceof SpotifyApiError && (err.status === 403 || err.status === 404);

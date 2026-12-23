@@ -6,7 +6,7 @@ const SCOPES = [
   "playlist-read-private",
   "user-read-playback-state",
   "user-modify-playback-state",
-  // Required by the Web Playback SDK itself (src/session/useSpotifyPlayer.ts),
+  // Required by the Web Playback SDK itself (src/session/player.ts),
   // separate from the /me/player/* scopes above - omitting user-read-email/
   // user-read-private makes the SDK throw "Invalid token scopes." even though
   // the play/pause calls still work.
@@ -35,7 +35,8 @@ export function getRedirectUri(): string {
   return `${window.location.origin}/callback`;
 }
 
-export async function buildAuthorizeUrl(clientId: string): Promise<string> {
+// `chooseAccount` makes Spotify ask who's logging in instead of reusing the last account.
+export async function buildAuthorizeUrl(clientId: string, chooseAccount: boolean): Promise<string> {
   const verifier = generateCodeVerifier();
   sessionStorage.setItem("odevah_pkce_verifier", verifier);
 
@@ -46,6 +47,7 @@ export async function buildAuthorizeUrl(clientId: string): Promise<string> {
     scope: SCOPES,
     code_challenge_method: "S256",
     code_challenge: await generateCodeChallenge(verifier),
+    show_dialog: String(chooseAccount),
   });
   return `https://accounts.spotify.com/authorize?${params}`;
 }
