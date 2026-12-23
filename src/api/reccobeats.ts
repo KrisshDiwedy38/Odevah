@@ -1,88 +1,90 @@
-// ReccoBeats is a free drop-in replacement for Spotify's deprecated Audio
-// Features endpoint: no API key required. It does NOT accept a raw Spotify
-// track ID at the audio-features endpoint though - a Spotify ID has to be
-// resolved to ReccoBeats' own catalog ID first via /track?ids=.
-// https://reccobeats.com/docs/apis/get-track-by-id
-// https://reccobeats.com/docs/apis/get-track-audio-features
+// ReccoBeats is a free replacement for Spotify's deprecated Audio Features
+// endpoint, with no API key. The batch endpoint accepts Spotify track IDs
+// directly. Its docs don't describe the parameters, so this is based on live
+// responses: at most 40 IDs, and songs it doesn't have are left out of a
+// normal 200 response.
+// https://reccobeats.com/docs/apis/get-audio-features
 
+import { FEATURE_BATCH_SIZE, FEATURE_BATCHES_AT_ONCE } from "../config";
+import { fetchWithRetry } from "./retry";
+
+// Any value can be null, because a song is kept even if some of its data is missing.
 export interface AudioFeatures {
-  tempo: number;
-  energy: number;
+  tempo: number | null;
+  energy: number | null;
+  danceability: number | null;
+  valence: number | null;
+  speechiness: number | null;
+  instrumentalness: number | null;
 }
 
-// ReccoBeats caps the `ids` batch lookup at 40 per request.
-const MAX_BATCH_SIZE = 40;
-
-// The audio-features endpoint (unlike the batch id lookup) is one request per
-// track, so firing all of them at once for a large library risks the same 429
-// that repeated regenerates used to cause. Capping concurrency instead of
-// firing everything via Promise.all.
-const FEATURE_FETCH_CONCURRENCY = 5;
-
-async function mapWithConcurrency<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  async function worker() {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i]);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-  return results;
+export interface BatchResult {
+  found: Map<string, AudioFeatures>; // keyed by Spotify ID
+  notFound: string[]; // the request worked, but ReccoBeats doesn't have these
+  failed: string[]; // the request never worked, so we don't know either way
 }
 
-function spotifyIdFromHref(href: string): string | null {
+function spotifyIdFromHref(href: unknown): string | null {
+  if (typeof href !== "string") return null;
   return href.match(/track\/([A-Za-z0-9]+)/)?.[1] ?? null;
 }
 
-function chunk<T>(items: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
-  return chunks;
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-async function resolveCatalogIdsBatch(spotifyTrackIds: string[]): Promise<Map<string, string>> {
-  const res = await fetch(`https://api.reccobeats.com/v1/track?ids=${spotifyTrackIds.join(",")}`);
-  if (!res.ok) throw new Error(`ReccoBeats API error: ${res.status}`);
-  const data = await res.json();
-  const map = new Map<string, string>();
-  for (const entry of data.content as { id: string; href: string }[]) {
-    const spotifyId = spotifyIdFromHref(entry.href);
-    if (spotifyId) map.set(spotifyId, entry.id);
+function toFeatures(entry: Record<string, unknown>): AudioFeatures {
+  const tempo = numberOrNull(entry.tempo);
+  return {
+    tempo: tempo && tempo > 0 ? tempo : null, // 0 BPM isn't a real tempo
+    energy: numberOrNull(entry.energy),
+    danceability: numberOrNull(entry.danceability),
+    valence: numberOrNull(entry.valence),
+    speechiness: numberOrNull(entry.speechiness),
+    instrumentalness: numberOrNull(entry.instrumentalness),
+  };
+}
+
+async function fetchBatch(spotifyIds: string[], signal: AbortSignal): Promise<BatchResult> {
+  try {
+    const url = `https://api.reccobeats.com/v1/audio-features?ids=${spotifyIds.join(",")}`;
+    const res = await fetchWithRetry(url, { signal });
+    if (!res.ok) throw new Error(`ReccoBeats API error: ${res.status}`);
+    const data = (await res.json()) as { content: Record<string, unknown>[] };
+
+    // Match on the Spotify ID inside each result, never on position: missing
+    // songs are left out, which shifts everything after them.
+    const found = new Map<string, AudioFeatures>();
+    for (const entry of data.content) {
+      const spotifyId = spotifyIdFromHref(entry.href);
+      if (spotifyId) found.set(spotifyId, toFeatures(entry));
+    }
+    return { found, notFound: spotifyIds.filter((id) => !found.has(id)), failed: [] };
+  } catch (err) {
+    if (signal.aborted) throw err;
+    console.warn("ReccoBeats batch failed, will retry on the next load:", err);
+    return { found: new Map(), notFound: [], failed: spotifyIds };
   }
-  return map;
 }
 
-// Maps spotifyTrackId -> ReccoBeats catalog id, for whichever tracks
-// ReccoBeats actually has (not every track is in their catalog).
-async function resolveCatalogIds(spotifyTrackIds: string[]): Promise<Map<string, string>> {
-  if (spotifyTrackIds.length === 0) return new Map();
-  const batches = await Promise.all(chunk(spotifyTrackIds, MAX_BATCH_SIZE).map(resolveCatalogIdsBatch));
-  return new Map(batches.flatMap((batch) => [...batch]));
-}
+// Looks songs up in batches and hands each result to `onBatch` as it arrives,
+// so progress can be shown and saved along the way.
+export async function lookUpFeatures(
+  spotifyIds: string[],
+  onBatch: (result: BatchResult) => Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  const batches: string[][] = [];
+  for (let i = 0; i < spotifyIds.length; i += FEATURE_BATCH_SIZE) {
+    batches.push(spotifyIds.slice(i, i + FEATURE_BATCH_SIZE));
+  }
 
-async function fetchFeatures(reccobeatsId: string): Promise<AudioFeatures | null> {
-  const res = await fetch(`https://api.reccobeats.com/v1/track/${reccobeatsId}/audio-features`);
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`ReccoBeats API error: ${res.status}`);
-  const data = await res.json();
-  return { tempo: data.tempo, energy: data.energy };
-}
-
-// Not every library track is in ReccoBeats' catalog; missing tracks are
-// simply left out of the map rather than failing the whole lookup.
-export async function fetchAudioFeatures(spotifyTrackIds: string[]): Promise<Map<string, AudioFeatures>> {
-  const catalogIds = await resolveCatalogIds(spotifyTrackIds);
-
-  const entries = await mapWithConcurrency(
-    [...catalogIds],
-    FEATURE_FETCH_CONCURRENCY,
-    async ([spotifyId, reccobeatsId]) => {
-      const features = await fetchFeatures(reccobeatsId).catch(() => null);
-      return features ? ([spotifyId, features] as const) : null;
-    },
-  );
-
-  return new Map(entries.filter((entry): entry is [string, AudioFeatures] => entry !== null));
+  // Each worker takes the next waiting batch until there are none left.
+  async function worker() {
+    while (batches.length > 0) {
+      const batch = batches.shift()!;
+      await onBatch(await fetchBatch(batch, signal));
+    }
+  }
+  await Promise.all(Array.from({ length: FEATURE_BATCHES_AT_ONCE }, worker));
 }

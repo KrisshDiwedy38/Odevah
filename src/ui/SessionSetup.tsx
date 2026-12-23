@@ -1,23 +1,23 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { DURATION_PRESETS_MIN } from "../session/presets";
 
 interface Props {
-  statusLine: string;
+  songsReady: number; // songs that can be picked right now
+  stillLoading: boolean;
+  children: ReactNode; // the library panel
   onStart: (durationMinutes: number, workType: string) => void;
 }
 
-export function SessionSetup({ statusLine, onStart }: Props) {
+export function SessionSetup({ songsReady, stillLoading, children, onStart }: Props) {
   const [selectedPreset, setSelectedPreset] = useState<number | null>(DURATION_PRESETS_MIN[0]);
   const [customMinutes, setCustomMinutes] = useState("");
   const [workType, setWorkType] = useState("");
 
   const duration = customMinutes ? Number(customMinutes) : selectedPreset;
-  const canStart = !!duration && duration > 0;
+  const canStart = !!duration && duration > 0 && songsReady > 0;
 
   return (
     <section className="screen">
-      <div className="status-line">{statusLine}</div>
-
       <h2 className="title title--md">New session</h2>
 
       <div className="field">
@@ -64,7 +64,15 @@ export function SessionSetup({ statusLine, onStart }: Props) {
         />
       </div>
 
+      {children}
+
       <div className="spacer" />
+      {stillLoading && songsReady > 0 && (
+        <p className="body-text">Still loading. Starting now only uses the {songsReady} songs ready so far.</p>
+      )}
+      {!stillLoading && songsReady === 0 && (
+        <p className="error-text">None of these songs have tempo data yet. Try ticking more playlists.</p>
+      )}
       <button type="button" className="btn" disabled={!canStart} onClick={() => onStart(duration as number, workType)}>
         Start session
       </button>

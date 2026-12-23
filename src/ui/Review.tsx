@@ -38,7 +38,7 @@ export function Review({ arc, onAccept, onRegenerate, onBack }: Props) {
       <div>
         <h2 className="title title--sm">Playlist ready</h2>
         <div className="status-line">
-          {arc.length} tracks · ~{totalMinutes} min · from your Liked Songs
+          {arc.length} tracks · ~{totalMinutes} min · from your library
         </div>
       </div>
 
