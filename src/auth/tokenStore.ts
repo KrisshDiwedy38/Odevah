@@ -1,3 +1,5 @@
+import { REFRESH_TOKEN_EARLY_MS } from "../config";
+
 export interface TokenSet {
   accessToken: string;
   refreshToken: string;
@@ -20,5 +22,6 @@ export function clearTokens(): void {
 }
 
 export function isExpired(tokens: TokenSet): boolean {
-  return Date.now() >= tokens.expiresAt;
+  // Early, so a token can't run out between this check and Spotify seeing it.
+  return Date.now() >= tokens.expiresAt - REFRESH_TOKEN_EARLY_MS;
 }
